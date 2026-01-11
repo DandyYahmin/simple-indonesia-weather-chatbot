@@ -12,38 +12,73 @@ class WeatherEngine {
     private $atribut_map = ['suhu' => 't', 'temperatur' => 't', 'kelembapan' => 'hu', 'kondisi' => 'weather_desc', 'cuaca' => 'weather_desc', 'angin' => 'ws', 'awan' => 'tcc', 'jarak' => 'vs_text'];
     private $waktu_map = ['besok' => '+1 day', 'malam' => '21:00:00', 'nanti' => '+6 hours'];
     public $tokens = [];
-    public $final_query = ['location_code' => null, 'location_name' => null, 'attribute' => null, 'time_keyword' => 'saat ini'];
+    public $final_query = ['location_code' => null, 'location_name' => '', 'attribute' => null, 'time_keyword' => 'saat ini'];
 
     public function __construct($pdo) { $this->pdo = $pdo; }
 
     public function process($prompt) {
-        $words = explode(' ', preg_replace('/[.,;?!]/', '', strtolower(trim($prompt))));
+        $prompt_original = strtolower(trim($prompt));
+        $prompt_clean = preg_replace('/[.,;?!]/', '', $prompt_original); 
+        $words = explode(' ', $prompt_clean);
+        $num_words = count($words);
+
+        $found_location_full = "";
+        $location_data = null;
+
+        for ($i = 3; $i >= 1; $i--) {
+            for ($j = 0; $j <= $num_words - $i; $j++) {
+                $chunk = implode(' ', array_slice($words, $j, $i));
+                
+                if (in_array($chunk, $this->abai) || strlen($chunk) < 3) continue;
+
+                $stmt = $this->pdo->prepare("
+                    SELECT adm4_code, adm4_name
+                    FROM adm4 
+                    WHERE LOWER(adm4_name) = ? 
+                    OR LOWER(adm4_name) LIKE ? 
+                    ORDER BY LENGTH(adm4_name) DESC LIMIT 1
+                ");
+                $stmt->execute([$chunk, "%$chunk%"]);
+                $res = $stmt->fetch(PDO::FETCH_ASSOC);
+
+                if ($res) {
+                    $location_data = $res;
+                    $found_location_full = strtolower($res['adm4_name']);
+                    $this->setWilayah($res['adm4_code'], $res['adm4_name']);
+                    break 2;
+                }
+            }
+        }
+
         foreach ($words as $index => $word) {
-            if (strlen($word) < 2) continue;
-            if (in_array($word, $this->abai)) {
-                $this->tokens[] = ['word' => $word, 'token' => 'OPERATOR', 'label' => 'Kata Hubung'];
+            if (empty($word)) continue;
+
+            if ($found_location_full !== "" && strpos($found_location_full, $word) !== false) {
+                $this->tokens[] = [
+                    'word' => $word, 
+                    'token' => 'LOCATION', 
+                    'label' => 'Wilayah: ' . $location_data['adm4_name']
+                ];
                 continue;
             }
+
             if (isset($this->atribut_map[$word])) {
                 $this->final_query['attribute'] = $this->atribut_map[$word];
                 $this->tokens[] = ['word' => $word, 'token' => 'ATTRIBUTE', 'label' => 'Data: ' . $word];
                 continue;
             }
+
             if (isset($this->waktu_map[$word])) {
                 $this->final_query['time_keyword'] = $word;
                 $this->tokens[] = ['word' => $word, 'token' => 'TIME', 'label' => 'Waktu'];
                 continue;
             }
-            if (strlen($word) >= 3) {
-                $stmt = $this->pdo->prepare("SELECT adm4_code, adm4_name FROM adm4 WHERE adm4_name LIKE ? ORDER BY LENGTH(adm4_name) ASC LIMIT 1");
-                $stmt->execute(["$word%"]);
-                $wilayah = $stmt->fetch(PDO::FETCH_ASSOC);
-                if ($wilayah) {
-                    $this->setWilayah($wilayah['adm4_code'], $wilayah['adm4_name']);
-                    $this->tokens[] = ['word' => $word, 'token' => 'LOCATION', 'label' => 'Wilayah: ' . $wilayah['adm4_name']];
-                    continue;
-                }
+
+            if (in_array($word, $this->abai)) {
+                $this->tokens[] = ['word' => $word, 'token' => 'OPERATOR', 'label' => 'Kata Hubung'];
+                continue;
             }
+
             $this->tokens[] = ['word' => $word, 'token' => 'UNKNOWN', 'label' => '-'];
         }
     }
@@ -68,15 +103,23 @@ class WeatherEngine {
         
         $attr = $this->final_query['attribute'];
         $loc = $this->final_query['location_name'];
+        $loc = strtolower($loc);
+        $loc = ucwords($loc);
         $time = $this->final_query['time_keyword'];
 
         switch ($attr) {
-            case 't': return "Suhu di $loc $time adalah {$p['t']}°C.";
-            case 'hu': return "Kelembapan di $loc $time adalah {$p['hu']}%.";
-            case 'ws': return "Kecepatan angin di $loc $time sekitar {$p['ws']} km/jam.";
-            case 'weather_desc': return "Cuaca di $loc $time terpantau {$p['weather_desc']}.";
-            case 'vs_text': return "Jarak pandang di $loc $time adalah " . $p['vs_text'] . ".";
-            default: return "Prakiraan di $loc $time: {$p['weather_desc']}, suhu {$p['t']}°C.";
+            case 't': 
+                return "Suhu di $loc $time adalah <u>{$p['t']}</u>°C.";
+            case 'hu': 
+                return "Kelembapan di $loc $time adalah <u>{$p['hu']}</u>%.";
+            case 'ws': 
+                return "Kecepatan angin di $loc $time sekitar <u>{$p['ws']}</u> km/jam.";
+            case 'weather_desc': 
+                return "Cuaca di $loc $time terpantau <u>{$p['weather_desc']}</u>.";
+            case 'vs_text': 
+                return "Jarak pandang di $loc $time adalah <u>" . $p['vs_text'] . "</u>.";
+            default: 
+                return "Prakiraan di $loc $time: <u>{$p['weather_desc']}</u>, suhu <u>{$p['t']}</u>°C.";
         }
     }
 }
@@ -123,7 +166,7 @@ if (isset($_POST['prompt'])) {
 
     <footer class="p-4">
         <div class="max-w-4xl mx-auto relative">
-            <form id="chatForm" class="flex items-end gap-2 bg-gray-100 rounded-2xl p-2 border focus-within:border-sky-400 transition-all rounded-tr-none">
+            <form id="chatForm" class="flex items-end gap-2 bg-gray-100 rounded-2xl p-2 border focus-within:border-sky-400 transition-all">
                 <textarea 
                     id="userInput"
                     rows="1"
